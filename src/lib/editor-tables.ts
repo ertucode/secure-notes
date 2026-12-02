@@ -37,8 +37,13 @@ export function deleteSelectedTableRows(view: EditorView, event: KeyboardEvent) 
 
 // A short first row commonly means the empty corner cell was omitted while
 // copying a comparison table. Do not trim tabs: they represent empty cells.
+// Blank lines and all-empty rows, however, are copy artifacts (a spacer row
+// from a rendered table) rather than a row of the grid.
 export function parseTabularText(text: string): string[][] | null {
-  const lines = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
+  const lines = text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .filter((line) => line.trim().length > 0);
   if (lines.length < 2 || lines.some((line) => !line.includes("\t"))) return null;
   const rows = lines.map((line) => line.split("\t"));
   const width = Math.max(...rows.map((row) => row.length));
@@ -47,12 +52,26 @@ export function parseTabularText(text: string): string[][] | null {
   return rows;
 }
 
+// Rendered tables (and spreadsheets) often include a spacer row with no cells,
+// empty cells, or only a line break. Pasting that verbatim leaves a blank row
+// after the header, so drop those rows before the grid is repaired.
+function isBlankTableRow(row: HTMLTableRowElement) {
+  return !Array.from(row.cells).some((cell) =>
+    cell.textContent?.trim() ||
+    cell.querySelector("img, video, audio, iframe, table, pre") !== null,
+  );
+}
+
 export function normalizeTableHTML(html: string): string {
   if (!/<table[\s>]/i.test(html)) return html;
   const template = document.createElement("template");
   template.innerHTML = html;
   for (const table of template.content.querySelectorAll("table")) {
-    const rows = Array.from(table.rows);
+    const rows = Array.from(table.rows).filter((row) => {
+      if (!isBlankTableRow(row)) return true;
+      row.remove();
+      return false;
+    });
     const first = rows[0];
     if (!first) continue;
     // Merged cells already describe their own grid; leave their layout intact.
@@ -100,7 +119,10 @@ function insertPastedTableRows(view: EditorView, event: ClipboardEvent, slice: S
     }
   } else {
     const text = event.clipboardData.getData("text/plain");
-    const lines = text.replace(/\r\n?/g, "\n").replace(/\n+$/, "").split("\n");
+    const lines = text
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .filter((line) => line.trim().length > 0);
     if (lines.every((line) => line.includes("\t") && line.split("\t").length === width)) {
       rows = lines.map((line) => line.split("\t").map((value) =>
         paragraph.create(null, value ? state.schema.text(value) : undefined),
@@ -151,7 +173,11 @@ export function configureTableEditing(ctx: Ctx) {
       const data = event.clipboardData;
       const { $from } = view.state.selection;
       if (view.editable && !$from.parent.type.spec.code && insertPastedTableRows(view, event, slice)) return true;
-      if (view.editable && data && !$from.parent.type.spec.code && !$from.marks().some((mark) => mark.type.spec.code) && !data.getData("text/html")) {
+      // Some apps put an HTML flavor on the clipboard even when it holds no
+      // table (a single <div>/<span> wrapper). Prefer a tabular text grid over
+      // that markup; keep real tables, code and preformatted text untouched.
+      const richHTML = !/<(table|pre|code)[\s>]/i.test(data?.getData("text/html") ?? "");
+      if (view.editable && data && !$from.parent.type.spec.code && !$from.marks().some((mark) => mark.type.spec.code) && richHTML) {
         const rows = parseTabularText(data.getData("text/plain"));
         if (rows) {
           const table = document.createElement("table");

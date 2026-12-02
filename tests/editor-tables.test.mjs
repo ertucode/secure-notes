@@ -43,6 +43,12 @@ function paste(view, text, html = "") {
   return view.someProp("handlePaste", (handler) => handler(view, event, slice));
 }
 
+function pasteHTML(view, html) {
+  // ProseMirror only uses the event to read clipboard data; pasteHTML supplies
+  // the markup directly. jsdom in this suite has no ClipboardEvent.
+  view.pasteHTML(html, { clipboardData: null, preventDefault() {} });
+}
+
 function selectCells(view, rowIndex, from, to, endRow = rowIndex) {
   const rows = [];
   view.state.doc.descendants((node, pos) => {
@@ -79,6 +85,50 @@ test("comparison TSV gains an empty corner and survives Markdown round-trip", as
 test("explicit empty headers and trailing empty cells are not trimmed", () => {
   assert.deepEqual(parseTabularText("\tA\t\nName\t1\t\n"), [["", "A", ""], ["Name", "1", ""]]);
   assert.equal(parseTabularText("ordinary text\nmore text"), null);
+});
+
+test("TSV blank lines and all-empty rows are not turned into blank table rows", () => {
+  assert.deepEqual(
+    parseTabularText("Rank\tModel\n\n1\tA\n\t\t\n2\tB\n"),
+    [["Rank", "Model"], ["1", "A"], ["2", "B"]],
+  );
+});
+
+test("HTML spacer rows are dropped before the table is repaired", () => {
+  const html = normalizeTableHTML(
+    "<table><thead><tr><th>Rank</th><th>Model</th></tr></thead><tbody><tr></tr><tr><td></td><td> </td></tr><tr><td>1</td><td>A</td></tr><tr><td></td><td></td></tr></tbody></table>",
+  );
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  const rows = Array.from(container.querySelectorAll("tr"));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].cells[0].textContent, "Rank");
+  assert.equal(rows[1].cells[0].textContent, "1");
+});
+
+test("pasting a rendered table with a spacer row leaves no blank row", async () => {
+  await withEditor("", (_ctx, view) => {
+    pasteHTML(view, '<table><thead><tr><th>Rank</th><th>Model</th><th>Requests / 5h</th><th>Price/performance</th></tr></thead><tbody><tr></tr><tr><td>1</td><td>DeepSeek V4.1 Flash 1017</td><td>43,300</td><td>Excellent</td></tr><tr><td>2</td><td>MiMo-V2.6-Flash</td><td>30,100</td><td>Excellent</td></tr></tbody></table>');
+    const table = view.state.doc.firstChild;
+    assert.equal(table.type.name, "table");
+    assert.equal(table.childCount, 3);
+    assert.equal(table.firstChild.type.name, "table_header_row");
+    assert.deepEqual(Array.from({ length: 4 }, (_, i) => table.firstChild.child(i).textContent), ["Rank", "Model", "Requests / 5h", "Price/performance"]);
+    assert.equal(table.child(1).firstChild.textContent, "1");
+    assert.equal(table.child(2).firstChild.textContent, "2");
+    view.state.doc.check();
+  });
+});
+
+test("TSV is still recognized when the HTML flavor has no table", async () => {
+  await withEditor("", (_ctx, view) => {
+    assert.equal(paste(view, example, "<div><span>rich wrapper</span></div>"), true);
+    const table = view.state.doc.firstChild;
+    assert.equal(table.type.name, "table");
+    assert.equal(table.childCount, 6);
+    assert.deepEqual(Array.from({ length: 3 }, (_, i) => table.firstChild.child(i).textContent), ["", "Optimistic", "Pessimistic"]);
+    view.state.doc.check();
+  });
 });
 
 test("rich HTML with mixed empty td/th headers preserves all columns and formatting", async () => {
